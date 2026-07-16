@@ -1,0 +1,81 @@
+name: Bug report
+description: Report a reproducible CineBraid Studio failure without sharing private account data.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove cookies, browser profiles, private URLs, account IDs, music, lyrics, and client media before posting.
+
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Stage
+      options:
+        - Dashboard / queue
+        - Analysis / transcription
+        - Director treatment
+        - Storyboard
+        - Gemini images
+        - ComfyUI cleanup
+        - Motion prompts
+        - Syntx.ai / Runway video
+        - Montage / DaVinci export
+        - Installation / configuration
+    validations:
+      required: true
+
+  - type: input
+    id: revision
+    attributes:
+      label: Revision
+      description: Commit SHA or release tag.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version, Python version, browser versions, GPU, and ComfyUI version where relevant.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Include whether this was a fresh run, resume, retry, or pending-download recovery.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      render: text
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed credentials, cookies, profiles, private URLs, account/task IDs, copyrighted media, and personal paths.
+          required: true
+        - label: I verified that the issue does not request a provider safety, payment, access, or rate-limit bypass.
+          required: true

@@ -1,0 +1,9 @@
+playwright>=1.44
+fastapi>=0.116
+uvicorn>=0.35
+python-multipart>=0.0.20
+Pillow>=11.3
+numpy>=2.3
+httpx>=0.28
+imageio-ffmpeg>=0.6
+faster-whisper==1.2.1

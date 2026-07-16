@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CineBraid Studio</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem("cinebraid-theme")||"dark"}catch(_){document.documentElement.dataset.theme="dark"}</script>
+  <link rel="stylesheet" href="/static/styles.css?v=20">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+  <script src="/static/app.js?v=25" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark"><i data-lucide="clapperboard"></i></span><strong>CineBraid Studio</strong></div>
+    <div class="system-status" id="system-status"></div>
+    <div class="top-actions">
+      <div class="queue-control" id="queue-control">
+        <div class="queue-split">
+          <button class="button secondary queue-run" id="queue-run-all" title="Запустить все готовые проекты по очереди">
+            <i data-lucide="list-start"></i><span>Запустить всё</span><strong class="queue-count" id="queue-count" hidden>0</strong>
+          </button>
+          <button class="icon-button queue-menu-toggle" id="queue-menu-toggle" title="Управление очередью" aria-label="Управление очередью" aria-expanded="false">
+            <i data-lucide="chevron-down"></i>
+          </button>
+        </div>
+        <div class="queue-popover" id="queue-popover" hidden>
+          <div class="queue-popover-head">
+            <span class="queue-state-icon" id="queue-state-icon"><i data-lucide="list-ordered"></i></span>
+            <div><strong id="queue-title">Очередь пуста</strong><span id="queue-summary">Проекты можно запускать по одному или все сразу</span></div>
+          </div>
+          <div class="queue-current" id="queue-current" hidden></div>
+          <div class="queue-menu-actions">
+            <button class="queue-menu-action" id="queue-pause"><i data-lucide="pause"></i><span>Пауза после текущего</span></button>
+            <button class="queue-menu-action danger-text" id="queue-clear"><i data-lucide="list-x"></i><span>Убрать ожидающие</span></button>
+          </div>
+        </div>
+      </div>
+      <button class="icon-button" id="theme-toggle" title="Включить светлую тему" aria-label="Включить светлую тему"><i data-lucide="sun"></i></button>
+      <button class="button secondary" id="gemini-login"><i data-lucide="key-round"></i><span>Gemini</span></button>
+      <button class="button primary" id="new-project" title="Новый проект" aria-label="Новый проект"><i data-lucide="plus"></i><span>Новый проект</span></button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-heading">
+        <span>Проекты</span>
+        <button class="icon-button" id="refresh-projects" title="Обновить"><i data-lucide="refresh-cw"></i></button>
+      </div>
+      <div class="project-list" id="project-list"></div>
+    </aside>
+
+    <main class="workspace">
+      <section class="empty-state" id="empty-state">
+        <i data-lucide="audio-waveform"></i>
+        <h1>Новый клип</h1>
+        <p>Музыка, концепция и раскадровка</p>
+        <button class="button primary" id="empty-create"><i data-lucide="plus"></i><span>Создать проект</span></button>
+      </section>
+
+      <div id="project-view" hidden>
+        <section class="project-head">
+          <div>
+            <div class="project-kicker" id="project-prefix"></div>
+            <h1 id="project-title"></h1>
+          </div>
+          <div class="project-actions">
+            <button class="icon-button" id="open-root" title="Открыть проект"><i data-lucide="folder-open"></i></button>
+            <button class="button danger" id="stop-project"><i data-lucide="square"></i><span>Стоп</span></button>
+            <button class="button primary" id="run-project"><i data-lucide="play"></i><span>Запуск</span><i data-lucide="chevron-down"></i></button>
+          </div>
+        </section>
+
+        <section class="live-monitor" id="live-monitor" role="status" aria-live="polite" hidden>
+          <span class="live-spinner" aria-hidden="true"><i data-lucide="loader-circle"></i></span>
+          <div class="live-copy">
+            <span class="live-kicker">Сейчас выполняется</span>
+            <strong id="live-stage">Подготовка</strong>
+            <span class="live-message" id="live-message">Запускаю этап</span>
+          </div>
+          <div class="live-meta">
+            <span class="live-stat"><small>Прошло</small><strong id="live-elapsed">0:00</strong></span>
+            <span class="live-stat"><small>Прогресс</small><strong id="live-progress-value">Подготовка</strong></span>
+            <span class="live-stat"><small>Этап обновлён</small><strong id="live-update-age">сейчас</strong></span>
+            <span class="live-heartbeat" id="live-heartbeat"><i></i><strong id="live-heartbeat-text">Панель отвечает</strong></span>
+          </div>
+          <span class="live-progress-track"><span id="live-progress-fill"></span></span>
+        </section>
+
+        <nav class="creation-flow" id="creation-flow" aria-label="Этапы подготовки">
+          <span data-flow="source"><i data-lucide="music-2"></i><strong>Основа</strong></span>
+          <span data-flow="concept"><i data-lucide="file-pen-line"></i><strong>Концепция</strong></span>
+          <span data-flow="storyboard"><i data-lucide="panels-top-left"></i><strong>Раскадровка</strong></span>
+          <span data-flow="production"><i data-lucide="clapperboard"></i><strong>Производство</strong></span>
+        </nav>
+
+        <section class="development-panel" id="development-panel">
+          <div class="section-heading">
+            <div><h2>Концепция</h2><span id="development-status">Подготовка</span></div>
+          </div>
+          <div class="development-body">
+            <div class="audio-strip">
+              <span class="audio-icon"><i data-lucide="audio-lines"></i></span>
+              <div><strong id="audio-title"></strong><span id="audio-meta">Музыка</span></div>
+              <audio id="source-audio" controls preload="metadata"></audio>
+            </div>
+            <div class="editor-grid">
+              <label>Режиссёрская концепция<textarea id="brief-editor" rows="18" placeholder="Концепция формируется…"></textarea></label>
+              <label>Текст и таймкоды<textarea id="lyrics-editor" rows="18" placeholder="Распознавание вокала…"></textarea></label>
+            </div>
+            <div class="development-actions">
+              <button type="button" class="button secondary" id="save-development"><i data-lucide="save"></i><span>Сохранить</span></button>
+              <button type="button" class="button primary" id="next-storyboard"><span>Далее к раскадровке</span><i data-lucide="arrow-right"></i></button>
+            </div>
+          </div>
+        </section>
+
+        <section class="metrics-band">
+          <div><span>Статус</span><strong id="metric-status"></strong></div>
+          <div><span>Сцены</span><strong id="metric-scenes">0</strong></div>
+          <div><span>Кадры</span><strong id="metric-images">0</strong></div>
+          <div><span>Видео</span><strong id="metric-videos">0</strong></div>
+          <div><span>Длительность</span><strong id="metric-duration">0:00</strong></div>
+          <button class="button secondary result-button" id="open-output"><i data-lucide="folder-output"></i><span>Выход</span></button>
+        </section>
+
+        <section class="stage-band" id="stage-band"></section>
+
+        <section class="work-grid">
+          <div class="scene-panel">
+            <div class="section-heading">
+            <div><h2>Раскадровка</h2><span id="scene-summary"></span></div>
+              <button class="icon-button" id="open-images" title="Открыть кадры"><i data-lucide="images"></i></button>
+            </div>
+            <div class="scene-table" id="scene-table"></div>
+          </div>
+
+          <aside class="activity-panel">
+            <div class="section-heading">
+              <div><h2>Журнал</h2><span id="activity-state"></span></div>
+              <button class="icon-button" id="open-logs" title="Открыть логи"><i data-lucide="file-terminal"></i></button>
+            </div>
+            <div class="activity-list" id="activity-list"></div>
+          </aside>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="project-dialog">
+    <form id="project-form">
+      <div class="dialog-head">
+        <div><span>Проект</span><h2>Новый клип</h2></div>
+        <button type="button" class="icon-button" id="close-dialog" title="Закрыть"><i data-lucide="x"></i></button>
+      </div>
+      <fieldset class="project-kind">
+        <legend>Тип проекта</legend>
+        <div class="segmented-control">
+          <label>
+            <input type="radio" name="project_type" value="music_clip" checked>
+            <span><i data-lucide="music-2"></i>Музыкальный клип</span>
+          </label>
+          <label title="Запланированный режим">
+            <input type="radio" name="project_type" value="series" disabled>
+            <span><i data-lucide="film"></i>Сериал / без музыки<small>Позже</small></span>
+          </label>
+        </div>
+      </fieldset>
+      <label>Название<input name="title" required maxlength="120" placeholder="Название песни"></label>
+      <label class="file-field">Музыка<input name="audio" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg" required></label>
+      <div class="form-row project-options">
+        <label>Формат
+          <select name="aspect_ratio">
+            <option value="16:9">16:9 · горизонтальный</option>
+            <option value="9:16">9:16 · вертикальный</option>
+            <option value="1:1">1:1 · квадратный</option>
+            <option value="4:3">4:3 · классический</option>
+            <option value="3:4">3:4 · портретный</option>
+            <option value="21:9">21:9 · широкий экран</option>
+          </select>
+        </label>
+        <label>Стиль
+          <select name="style">
+            <option value="auto">Выбор режиссёра</option>
+            <option value="cinematic_realism">Кинореализм</option>
+            <option value="vibrant_pop">Красочный поп</option>
+            <option value="animation">Анимационный фильм</option>
+            <option value="neo_noir">Неонуар</option>
+            <option value="dreamlike">Поэтический сюрреализм</option>
+            <option value="documentary">Документальный</option>
+            <option value="retro_film">Ретро-плёнка</option>
+          </select>
+        </label>
+      </div>
+      <fieldset class="project-kind story-mode">
+        <legend>Режим сюжета</legend>
+        <div class="segmented-control">
+          <label title="Самая простая форма, которая точно передаёт ваше описание">
+            <input type="radio" name="story_mode" value="auto" checked>
+            <span><i data-lucide="wand-sparkles"></i>Авто</span>
+          </label>
+          <label title="Развитие образов и мест без обязательного героя и конфликта">
+            <input type="radio" name="story_mode" value="visual">
+            <span><i data-lucide="images"></i>Визуальный</span>
+          </label>
+          <label title="Одна понятная линия, построенная из ваших мотивов">
+            <input type="radio" name="story_mode" value="simple">
+            <span><i data-lucide="route"></i>Простая арка</span>
+          </label>
+          <label title="Полная драматургия только на основе вашего замысла">
+            <input type="radio" name="story_mode" value="full">
+            <span><i data-lucide="book-open"></i>Полный сюжет</span>
+          </label>
+        </div>
+      </fieldset>
+      <label class="quality-mode" for="anti-slop-input">
+        <span class="quality-mode-icon"><i data-lucide="shield-check"></i></span>
+        <span class="quality-mode-copy">
+          <strong>Защита от нейрослопа</strong>
+          <small>Связные сцены, простые движения и автоматический отбор устойчивых дублей</small>
+        </span>
+        <input id="anti-slop-input" name="anti_slop" type="checkbox" value="true" checked>
+        <span class="quality-mode-switch" aria-hidden="true"></span>
+      </label>
+      <div class="vibe-field">
+        <div class="vibe-head">
+          <div>
+            <strong>Вайб песни</strong>
+            <small>Главное ощущение клипа: настроение, свет, цвета и эмоциональный тон сюжета</small>
+          </div>
+          <button type="button" class="button secondary vibe-record" id="vibe-record">
+            <i data-lucide="mic"></i><span>Записать голосом</span>
+          </button>
+        </div>
+        <textarea name="vibe" id="vibe-input" rows="3" maxlength="3000" placeholder="Например: солнечно, легко и по-летнему; живые цвета, дневной свет, ощущение свободы, без мрачных ночных сцен"></textarea>
+        <div class="vibe-feedback">
+          <span id="vibe-status"><i data-lucide="sparkles"></i><span>Выберите музыку, и я предложу подходящий вайб</span></span>
+          <button type="button" class="icon-button vibe-refresh" id="vibe-refresh" title="Проанализировать музыку ещё раз" aria-label="Проанализировать музыку ещё раз" hidden><i data-lucide="refresh-cw"></i></button>
+        </div>
+        <div class="vibe-suggestions" id="vibe-suggestions" aria-label="Предложенные варианты вайба"></div>
+      </div>
+      <label class="range-field">
+        <span class="range-head"><span>Вариативность - насколько кадры отличаются друг от друга</span><output id="variation-value">55</output></span>
+        <input name="variation" type="range" min="0" max="100" value="55" step="5">
+        <span class="range-scale"><span>Меньше: единый стиль и спокойные ракурсы</span><span>Больше: смелее цвета, места и ракурсы</span></span>
+      </label>
+      <label class="range-field">
+        <span class="range-head"><span>Динамика монтажа - как часто меняются кадры</span><output id="dynamics-value">55</output></span>
+        <input name="edit_dynamics" type="range" min="0" max="100" value="55" step="5">
+        <span class="range-scale"><span>Меньше: длинные спокойные планы</span><span>Больше: короткие кадры и частые склейки</span></span>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="button secondary" id="cancel-dialog">Отмена</button>
+        <button type="submit" class="button primary" id="create-project-submit"><span>Далее</span><i data-lucide="arrow-right"></i></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="run-dialog">
+    <form id="run-form">
+      <div class="dialog-head">
+        <div><span>Запуск проекта</span><h2 id="run-dialog-title">Выберите режим</h2></div>
+        <button type="button" class="icon-button" id="close-run-dialog" title="Закрыть"><i data-lucide="x"></i></button>
+      </div>
+      <div class="run-options" id="run-options"></div>
+      <div class="run-warning" id="run-warning" hidden>
+        <i data-lucide="triangle-alert"></i>
+        <span>Предыдущие изображения, видео и монтаж этого проекта будут удалены перед запуском. Музыка, текст, вайб и настройки сохранятся.</span>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="button secondary" id="cancel-run-dialog">Отмена</button>
+        <button type="submit" class="button primary" id="confirm-run"><i data-lucide="list-plus"></i><span>Поставить в очередь</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-dialog">
+    <div class="delete-dialog-body">
+      <div class="dialog-head">
+        <div><span>Удаление</span><h2 id="delete-dialog-title">Удалить клип?</h2></div>
+        <button type="button" class="icon-button" id="close-delete-dialog" title="Закрыть"><i data-lucide="x"></i></button>
+      </div>
+      <p id="delete-dialog-message"></p>
+      <strong class="delete-project-name" id="delete-project-name"></strong>
+      <div class="dialog-actions">
+        <button type="button" class="button secondary" id="cancel-delete">Нет</button>
+        <button type="button" class="button danger" id="confirm-delete"><i data-lucide="trash-2"></i><span>Удалить</span></button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+</body>
+</html>

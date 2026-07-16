@@ -1,0 +1,83 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+/pipeline_config.json
+/config.json
+/cookies.json
+/pipeline_config.local.json
+*.key
+*.pem
+*.token
+
+# Browser/session state
+browser_profile/
+browser_profiles/
+.playwright-mcp/
+.local/
+storage_state.json
+auth_state.json
+cookies/
+sessions/
+
+# Generated local artifacts
+logs/
+projects/
+.dashboard-url
+.dashboard-*.log
+/*.log
+/*.out.log
+/*.err.log
+/queue-run-mobile.png
+reports/private/
+tmp/
+temp/
+
+# Legacy syntx.ai working folders
+images/
+videos/
+done/
+failed/
+pending_downloads/
+/prompts/
+
+# Private media and local model weights
+/assets/private/
+*.ckpt
+*.safetensors
+*.pt
+*.pth
+*.onnx
+
+# Unrelated local prototype retained outside this release
+/scout_pilot/
+/scout_pilot.egg-info/
+/tests/test_cli.py
+/tests/test_config.py
+/tests/test_foundation_layers.py
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
