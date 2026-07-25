@@ -419,8 +419,8 @@ or return an empty string. Do not write camera movement; the application assigns
 Set source_quality from 0 to 100 after checking visible faces, hands, limbs, object geometry,
 perspective and identity. Set motion_risk to low, medium or high. Mark fallback_recommended only when
 animation would probably amplify visible anatomy/geometry defects or when the requested physical
-interaction is too complex for a dependable shot. A beautiful still with a controlled editor move is
-better than distorted generated motion.
+interaction is too complex for a dependable shot. The application uses this warning to simplify the
+motion request, but it still requires a genuine generated video for every scene.
 
 The starting image defines composition, people, environment, light and style. Do not repeat those
 details. Do not add events, cuts, transformations, new objects or ending compositions.
@@ -1771,15 +1771,15 @@ def _apply_safe_motion_plan(scene: dict[str, Any], item: dict[str, Any]) -> None
         prompt_parts.append(environment)
     prompt_parts.append("Continuous, seamless shot.")
     fallback = bool(item.get("fallback_recommended")) or source_quality < 45
-    candidate_count = 0 if fallback else 1
     scene.update(
         {
             "motion_prompt": " ".join(prompt_parts),
             "motion_risk": risk,
             "source_quality": source_quality,
             "camera_motion_profile": camera_profile,
-            "video_strategy": "still_fallback" if fallback else "candidate_selection",
-            "candidate_count": candidate_count,
+            "fallback_recommended": fallback,
+            "video_strategy": "candidate_selection",
+            "candidate_count": 1,
             "qc_required": True,
         }
     )

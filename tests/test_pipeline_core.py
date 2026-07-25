@@ -2289,6 +2289,27 @@ def test_anti_slop_motion_plan_reduces_complex_action_to_one_locked_move() -> No
     assert scene["motion_prompt"].startswith("The locked-off camera remains still.")
 
 
+def test_unsafe_motion_plan_still_requires_a_real_runway_candidate() -> None:
+    scene = {
+        "index": 8,
+        "shot_description": "A person stands beside a reflective window",
+        "motion_complexity": "high",
+    }
+    item = {
+        "subject_motion": "The person slowly turns their head",
+        "environment_motion": "",
+        "source_quality": 35,
+        "motion_risk": "high",
+        "fallback_recommended": True,
+    }
+
+    _apply_safe_motion_plan(scene, item)
+
+    assert scene["fallback_recommended"] is True
+    assert scene["video_strategy"] == "candidate_selection"
+    assert scene["candidate_count"] == 1
+
+
 def test_anti_slop_bridge_never_restores_multiple_candidates() -> None:
     bridge = object.__new__(SyntxBridge)
     bridge.config = {
@@ -2425,6 +2446,133 @@ def test_static_video_retry_keeps_prompt_and_requires_visible_motion(tmp_path: P
     bridge.config = {}
     resumed_prompt = bridge._static_retry_prompt(attempts[0][1])
     assert resumed_prompt == attempts[1][1]
+
+
+def test_video_qc_leaves_missing_real_take_pending_instead_of_rendering_still(
+    tmp_path: Path,
+) -> None:
+    config = PipelineConfig(
+        tmp_path,
+        {
+            "projects_dir": "projects",
+            "video_qc_semantic": False,
+        },
+    )
+    store = ProjectStore(config)
+    audio = tmp_path / "song.wav"
+    make_wave(audio, 2.0)
+    state = store.create(
+        "Real Take Required",
+        "brief",
+        "lyrics",
+        audio,
+        {"anti_slop": True},
+    )
+    scene = {
+        "index": 1,
+        "duration": 2.0,
+        "motion_prompt": "The person slowly turns their head.",
+        "video_strategy": "candidate_selection",
+        "candidate_count": 1,
+    }
+    store.update(
+        state["id"],
+        lambda data: data.__setitem__("scenes", [scene]),
+    )
+    state = store.load(state["id"])
+    paths = store.paths(state["id"])
+    source_images = paths.directory("images")
+    videos_dir = paths.directory("videos")
+    candidates_dir = paths.directory("videos/candidates")
+    review_dir = paths.directory("video_qc")
+    Image.new("RGB", (640, 360), "navy").save(
+        source_images / f"{state['prefix']}-001.png"
+    )
+    bridge = SyntxBridge(config, store, state["id"], lambda _message: None)
+
+    bridge._finalize_candidates(
+        state,
+        state["scenes"],
+        source_images,
+        videos_dir,
+        candidates_dir,
+        review_dir,
+        640,
+        360,
+        12,
+        lambda: None,
+    )
+
+    refreshed = store.load(state["id"])
+    refreshed_scene = refreshed["scenes"][0]
+    assert refreshed_scene["video_status"] == "needs_regeneration"
+    assert refreshed_scene["video_qc"]["decision"] == "regeneration_required"
+    assert refreshed_scene["fallback_used"] is False
+    assert not list(videos_dir.glob("*.mp4"))
+
+
+def test_batch_incomplete_error_is_not_restarted(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def fail_once() -> None:
+        nonlocal calls
+        calls += 1
+        raise syntx_main.BatchIncompleteError("current frame remains queued")
+
+    monkeypatch.setattr(
+        syntx_main,
+        "load_config",
+        lambda: {
+            "browser_restart_forever": True,
+            "browser_restart_attempts": 20,
+            "browser_restart_delay_seconds": 0,
+        },
+    )
+    monkeypatch.setattr(syntx_main, "run_automation_session", fail_once)
+
+    with pytest.raises(syntx_main.BatchIncompleteError):
+        syntx_main.main()
+
+    assert calls == 1
+
+
+def test_indeterminate_submission_keeps_pending_cursor_for_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    image = tmp_path / "images" / "SHOT-001.png"
+    image.parent.mkdir()
+    image.write_bytes(b"image")
+    cfg = {
+        "output_dir": "videos",
+        "pending_downloads_dir": "pending",
+        "orphan_retries_per_prompt": 0,
+    }
+    logger = SimpleNamespace(info=lambda _message: None)
+
+    monkeypatch.setattr(syntx_main, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(
+        syntx_main,
+        "prepare_generation_attempt_reliably",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(syntx_main, "bot_message_ids", lambda _page: ("100",))
+    monkeypatch.setattr(syntx_main, "press_submit_like_keyboard", lambda *_args: None)
+    monkeypatch.setattr(
+        syntx_main,
+        "wait_for_generation_result",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            syntx_main.GenerationStuckError("no new response card")
+        ),
+    )
+
+    with pytest.raises(syntx_main.GenerationStuckError):
+        syntx_main.process_image(object(), cfg, image, "Move naturally.", logger)
+
+    pending = syntx_main.load_pending_download(cfg, image)
+    assert pending is not None
+    assert pending.message_id == ""
+    assert pending.bot_ids_before == ("100",)
 
 
 def test_output_organizer_collects_numbered_deliverables(tmp_path: Path) -> None:

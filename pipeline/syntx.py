@@ -218,6 +218,7 @@ class SyntxBridge:
             ),
         )
         fps = int(self.config.get("ffmpeg_fps", 24))
+        allow_still_fallback = self._allow_still_fallback()
 
         prepared = 0
         expected_candidates = 0
@@ -228,16 +229,33 @@ class SyntxBridge:
             image = source_images / f"{stem}.png"
             retrying_static = False
             if validate_video(final_video):
-                if not validate_image(image) or self._video_has_required_motion(
+                previous_decision = str(
+                    scene.get("video_qc", {}).get("decision", "")
+                )
+                if previous_decision == "safe_still_fallback":
+                    if allow_still_fallback:
+                        self._mark_final_video(scene, final_video)
+                        continue
+                    else:
+                        self._archive_take(
+                            final_video,
+                            review_dir / "rejected_fallback",
+                            "fallback",
+                        )
+                        scene["video_status"] = "retrying_real_video"
+                        scene["video"] = ""
+                        scene["fallback_used"] = False
+                elif not validate_image(image) or self._video_has_required_motion(
                     final_video,
                     image,
                     float(scene.get("duration", 8.0)),
                 ):
                     self._mark_final_video(scene, final_video)
                     continue
-                self._archive_static_take(final_video, review_dir / "rejected_static")
-                scene["video_status"] = "retrying_static_video"
-                retrying_static = True
+                else:
+                    self._archive_static_take(final_video, review_dir / "rejected_static")
+                    scene["video_status"] = "retrying_static_video"
+                    retrying_static = True
             if not validate_image(image):
                 raise RuntimeError(f"Processed image is missing for {stem}")
 
@@ -245,9 +263,12 @@ class SyntxBridge:
             motion = str(scene.get("motion_prompt", "")).strip()
             strategy = str(scene.get("video_strategy", "candidate_selection"))
             if not motion:
-                strategy = "still_fallback"
-                scene["video_strategy"] = strategy
-            if strategy == "still_fallback":
+                motion = (
+                    "The visible main subject makes one small, clearly perceptible natural "
+                    "movement. The camera remains stable. Continuous, seamless shot."
+                )
+                scene["motion_prompt"] = motion
+            if strategy == "still_fallback" and allow_still_fallback:
                 self._render_scene_fallback(
                     scene,
                     image,
@@ -258,6 +279,9 @@ class SyntxBridge:
                     "source image or planned motion was unsafe",
                 )
                 continue
+            if strategy == "still_fallback":
+                scene["video_strategy"] = "candidate_selection"
+                scene["candidate_count"] = 1
 
             candidate_count = self._candidate_count(scene)
             scene["candidate_count"] = candidate_count
@@ -318,7 +342,7 @@ class SyntxBridge:
             if returncode:
                 self.logger(
                     f"Syntx worker exited with code {returncode}; "
-                    "available takes will be reviewed and missing scenes will use safe fallback"
+                    "available takes will be reviewed and missing scenes will remain pending"
                 )
         else:
             self.logger("All required Runway candidate takes are already present")
@@ -549,17 +573,52 @@ class SyntxBridge:
                 reason = (
                     "no candidate passed motion, anatomy, and temporal stability checks"
                 )
-                self._render_scene_fallback(
-                    scene,
-                    source_image,
-                    final_video,
-                    width,
-                    height,
-                    fps,
-                    reason,
-                    candidates=ranked,
-                )
-                self.logger(f"Video QC used safe still fallback for {stem}")
+                if self._allow_still_fallback():
+                    self._render_scene_fallback(
+                        scene,
+                        source_image,
+                        final_video,
+                        width,
+                        height,
+                        fps,
+                        reason,
+                        candidates=ranked,
+                    )
+                    self.logger(f"Video QC used explicit still fallback for {stem}")
+                else:
+                    for candidate_number in range(1, self._candidate_count(scene) + 1):
+                        candidate_video = (
+                            candidates_dir / f"{stem}-C{candidate_number:02d}.mp4"
+                        )
+                        if candidate_video.exists():
+                            self._archive_take(
+                                candidate_video,
+                                review_dir / "rejected_quality",
+                                "qc",
+                            )
+                    self._record_regeneration_required(
+                        scene,
+                        ranked,
+                        threshold,
+                        reason,
+                    )
+                    self.logger(
+                        f"Video QC requires a new real Runway take for {stem}; "
+                        "still fallback is disabled"
+                    )
+                    self._save_scenes(scenes)
+                    self.store.set_stage(
+                        self.project_id,
+                        "video",
+                        "running",
+                        (
+                            f"Quality checked {completed} of {len(scenes)} final scenes; "
+                            f"{stem} requires regeneration"
+                        ),
+                        completed,
+                        len(scenes),
+                    )
+                    continue
             self._mark_final_video(scene, final_video)
             completed += 1
             self._save_scenes(scenes)
@@ -661,7 +720,10 @@ Reject an effectively unchanged still frame. Do not reject healthy subtle motion
         candidates: list[dict[str, Any]] | None = None,
     ) -> None:
         camera_profile = str(scene.get("camera_motion_profile", "locked"))
-        if bool(self.config.get("video_fallback_force_motion", True)) and camera_profile == "locked":
+        if (
+            bool(self.config.get("video_fallback_force_motion", False))
+            and camera_profile == "locked"
+        ):
             camera_profile = "subtle_push"
         render_still_fallback(
             source_image,
@@ -681,6 +743,27 @@ Reject an effectively unchanged still frame. Do not reject healthy subtle motion
         }
         scene["fallback_used"] = True
         self._mark_final_video(scene, final_video)
+
+    def _allow_still_fallback(self) -> bool:
+        return bool(self.config.get("video_allow_still_fallback", False))
+
+    def _record_regeneration_required(
+        self,
+        scene: dict[str, Any],
+        candidates: list[dict[str, Any]],
+        threshold: float,
+        reason: str,
+    ) -> None:
+        scene["video_candidates"] = candidates
+        scene["selected_candidate"] = ""
+        scene["video_status"] = "needs_regeneration"
+        scene["video"] = ""
+        scene["fallback_used"] = False
+        scene["video_qc"] = {
+            "decision": "regeneration_required",
+            "reason": reason,
+            "threshold": threshold,
+        }
 
     def _analyze_video(
         self,
@@ -736,23 +819,31 @@ Reject an effectively unchanged still frame. Do not reject healthy subtle motion
         return True
 
     def _archive_static_take(self, path: Path, target_dir: Path) -> Path | None:
+        return self._archive_take(path, target_dir, "static")
+
+    def _archive_take(
+        self,
+        path: Path,
+        target_dir: Path,
+        label: str,
+    ) -> Path | None:
         if not path.exists():
             return None
         target_dir.mkdir(parents=True, exist_ok=True)
         counter = 1
         while True:
-            target = target_dir / f"{path.stem}-static-{counter:02d}{path.suffix}"
+            target = target_dir / f"{path.stem}-{label}-{counter:02d}{path.suffix}"
             if not target.exists():
                 break
             counter += 1
         try:
             path.replace(target)
-            self.logger(f"Static Runway take archived: {target.name}")
+            self.logger(f"Rejected Runway take archived: {target.name}")
             return target
         except OSError as error:
-            self.logger(f"Could not archive static take {path.name}: {error}; deleting it")
-            path.unlink(missing_ok=True)
-            return None
+            raise RuntimeError(
+                f"Could not safely archive rejected take {path.name}: {error}"
+            ) from error
 
     def _static_retry_prompt(self, prompt: str) -> str:
         suffix = str(
@@ -801,7 +892,14 @@ Reject an effectively unchanged still frame. Do not reject healthy subtle motion
         for scene in scenes:
             stem = f"{state['prefix']}-{int(scene['index']):03d}"
             video = videos_dir / f"{stem}.mp4"
-            if validate_video(video):
+            decision = str(scene.get("video_qc", {}).get("decision", ""))
+            if (
+                validate_video(video)
+                and (
+                    decision != "safe_still_fallback"
+                    or self._allow_still_fallback()
+                )
+            ):
                 scene["video_status"] = "completed"
                 scene["video"] = str(video.relative_to(self.paths.root))
                 completed += 1

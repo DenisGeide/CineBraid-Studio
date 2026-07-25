@@ -109,12 +109,14 @@ Motion validation is enabled by default:
 | `video_qc_min_motion_delta` | `0.0025` | Minimum adjacent-frame change used by the static detector |
 | `video_qc_min_motion_range` | `0.008` | Minimum temporal pixel range across the selected window |
 | `video_qc_min_active_motion_ratio` | `0.01` | Minimum share of the frame showing meaningful change |
-| `video_fallback_force_motion` | `true` | Use a subtle editorial push instead of a frozen fallback |
+| `video_allow_still_fallback` | `false` | Explicitly allow a source still to replace a missing generated take |
+| `video_fallback_force_motion` | `false` | Add a subtle editorial push when the optional still fallback is enabled |
 
 The detector first searches for a stable window that contains real motion. A downloaded static take
 is archived under `video_qc/rejected_static`, then the same image and motion prompt are submitted
-again with an explicit visible-motion instruction. After the retry budget is exhausted, CineBraid
-uses a controlled 2.5% push on the source image so the final edit never receives a frozen shot.
+again with an explicit visible-motion instruction. After the retry budget is exhausted, the scene
+remains in `needs_regeneration`, the video stage fails safely, and montage does not start. Set
+`video_allow_still_fallback` only when a deliberate still-image replacement is acceptable.
 
 ### Montage
 
