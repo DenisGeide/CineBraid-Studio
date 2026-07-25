@@ -225,10 +225,19 @@ class SyntxBridge:
             stop()
             stem = f"{prefix}-{int(scene['index']):03d}"
             final_video = videos_dir / f"{stem}.mp4"
-            if validate_video(final_video):
-                self._mark_final_video(scene, final_video)
-                continue
             image = source_images / f"{stem}.png"
+            retrying_static = False
+            if validate_video(final_video):
+                if not validate_image(image) or self._video_has_required_motion(
+                    final_video,
+                    image,
+                    float(scene.get("duration", 8.0)),
+                ):
+                    self._mark_final_video(scene, final_video)
+                    continue
+                self._archive_static_take(final_video, review_dir / "rejected_static")
+                scene["video_status"] = "retrying_static_video"
+                retrying_static = True
             if not validate_image(image):
                 raise RuntimeError(f"Processed image is missing for {stem}")
 
@@ -258,14 +267,25 @@ class SyntxBridge:
                 candidate_stem = f"{stem}-C{candidate_number:02d}"
                 candidate_video = candidates_dir / f"{candidate_stem}.mp4"
                 if validate_video(candidate_video):
-                    continue
+                    if self._video_has_required_motion(
+                        candidate_video,
+                        image,
+                        float(scene.get("duration", 8.0)),
+                    ):
+                        continue
+                    self._archive_static_take(
+                        candidate_video,
+                        review_dir / "rejected_static",
+                    )
+                    scene["video_status"] = "retrying_static_video"
+                    retrying_static = True
                 for stale_dir in (done_dir, failed_dir):
                     for suffix in (".png", ".jpg", ".jpeg", ".webp"):
                         (stale_dir / f"{candidate_stem}{suffix}").unlink(missing_ok=True)
                 queued_image = image_queue / f"{candidate_stem}.png"
                 shutil.copy2(image, queued_image)
                 (prompt_queue / f"{candidate_stem}.txt").write_text(
-                    motion,
+                    self._static_retry_prompt(motion) if retrying_static else motion,
                     encoding="utf-8",
                 )
                 prepared += 1
@@ -428,12 +448,11 @@ class SyntxBridge:
                 if not validate_video(candidate_video):
                     continue
                 try:
-                    metric = analyze_candidate(
+                    metric = self._analyze_video(
                         candidate_id,
                         candidate_video,
                         source_image,
                         float(scene.get("duration", 8.0)),
-                        sample_fps=float(self.config.get("video_qc_sample_fps", 2.0)),
                     )
                 except Exception as error:
                     self.logger(f"Video QC could not decode {candidate_id}: {error}")
@@ -517,6 +536,9 @@ class SyntxBridge:
                     "score": winner["combined_score"],
                     "stable_window_start": winner["start_time"],
                     "threshold": threshold,
+                    "motion_score": winner["motion_score"],
+                    "motion_range_delta": winner["motion_range_delta"],
+                    "active_motion_ratio": winner["active_motion_ratio"],
                 }
                 scene["fallback_used"] = False
                 self.logger(
@@ -524,7 +546,9 @@ class SyntxBridge:
                     f"with score {winner['combined_score']}"
                 )
             else:
-                reason = "no candidate passed anatomy and temporal stability checks"
+                reason = (
+                    "no candidate passed motion, anatomy, and temporal stability checks"
+                )
                 self._render_scene_fallback(
                     scene,
                     source_image,
@@ -589,7 +613,8 @@ Return every ID exactly once. Score 0-100:
 
 Reject only clear technical defects: broken anatomy, identity replacement, object
 teleportation, reversed travel direction, severe morphing, or a discontinuous jump.
-Do not reject a good shot merely because the movement is subtle or the camera is locked.
+A locked camera is allowed, but visible subject or environmental motion must still occur.
+Reject an effectively unchanged still frame. Do not reject healthy subtle motion.
 """.strip()
             try:
                 result = llm.generate_json(
@@ -635,6 +660,9 @@ Do not reject a good shot merely because the movement is subtle or the camera is
         reason: str,
         candidates: list[dict[str, Any]] | None = None,
     ) -> None:
+        camera_profile = str(scene.get("camera_motion_profile", "locked"))
+        if bool(self.config.get("video_fallback_force_motion", True)) and camera_profile == "locked":
+            camera_profile = "subtle_push"
         render_still_fallback(
             source_image,
             final_video,
@@ -642,16 +670,105 @@ Do not reject a good shot merely because the movement is subtle or the camera is
             width,
             height,
             fps,
-            str(scene.get("camera_motion_profile", "locked")),
+            camera_profile,
         )
         scene["video_candidates"] = candidates or []
         scene["selected_candidate"] = ""
         scene["video_qc"] = {
             "decision": "safe_still_fallback",
             "reason": reason,
+            "camera_profile": camera_profile,
         }
         scene["fallback_used"] = True
         self._mark_final_video(scene, final_video)
+
+    def _analyze_video(
+        self,
+        candidate_id: str,
+        video_path: Path,
+        source_image: Path,
+        duration: float,
+    ) -> VideoMetrics:
+        return analyze_candidate(
+            candidate_id,
+            video_path,
+            source_image,
+            duration,
+            sample_fps=float(self.config.get("video_qc_sample_fps", 2.0)),
+            require_motion=bool(self.config.get("video_qc_require_motion", True)),
+            minimum_motion_delta=float(
+                self.config.get("video_qc_min_motion_delta", 0.0025)
+            ),
+            minimum_motion_range=float(
+                self.config.get("video_qc_min_motion_range", 0.008)
+            ),
+            minimum_active_motion_ratio=float(
+                self.config.get("video_qc_min_active_motion_ratio", 0.01)
+            ),
+        )
+
+    def _video_has_required_motion(
+        self,
+        video_path: Path,
+        source_image: Path,
+        duration: float,
+    ) -> bool:
+        if not bool(self.config.get("video_qc_require_motion", True)):
+            return True
+        try:
+            metric = self._analyze_video(
+                video_path.stem,
+                video_path,
+                source_image,
+                duration,
+            )
+        except Exception as error:
+            self.logger(f"Video motion check could not decode {video_path.name}: {error}")
+            return False
+        if metric.static:
+            self.logger(
+                f"Video motion check rejected {video_path.name}: "
+                f"p95={metric.motion_p95_delta:.6f}, "
+                f"range={metric.motion_range_delta:.6f}, "
+                f"active={metric.active_motion_ratio:.2%}"
+            )
+            return False
+        return True
+
+    def _archive_static_take(self, path: Path, target_dir: Path) -> Path | None:
+        if not path.exists():
+            return None
+        target_dir.mkdir(parents=True, exist_ok=True)
+        counter = 1
+        while True:
+            target = target_dir / f"{path.stem}-static-{counter:02d}{path.suffix}"
+            if not target.exists():
+                break
+            counter += 1
+        try:
+            path.replace(target)
+            self.logger(f"Static Runway take archived: {target.name}")
+            return target
+        except OSError as error:
+            self.logger(f"Could not archive static take {path.name}: {error}; deleting it")
+            path.unlink(missing_ok=True)
+            return None
+
+    def _static_retry_prompt(self, prompt: str) -> str:
+        suffix = str(
+            self.config.get(
+                "video_qc_static_retry_prompt",
+                (
+                    "Visible continuous motion starts in the first second. Keep the requested "
+                    "camera policy while the named subject or environmental action remains "
+                    "clearly perceptible throughout the shot."
+                ),
+            )
+        ).strip()
+        cleaned = prompt.strip()
+        if not suffix or suffix.casefold() in cleaned.casefold():
+            return cleaned
+        return f"{cleaned} {suffix}".strip()
 
     def _candidate_count(self, scene: dict[str, Any]) -> int:
         configured = int(self.config.get("anti_slop_candidate_count", 1))
@@ -716,6 +833,10 @@ Do not reject a good shot merely because the movement is subtle or the camera is
     ) -> Path:
         base_path = self.config.path("syntx_base_config", "config.json")
         config = json.loads(base_path.read_text(encoding="utf-8"))
+        static_retries = max(
+            0,
+            int(self.config.get("video_qc_static_retry_attempts", 2)),
+        )
         config.update(
             {
                 "images_dir": str(image_queue),
@@ -728,7 +849,7 @@ Do not reject a good shot merely because the movement is subtle or the camera is
                 "profile_dir": str(self.config.path("syntx_profile_dir", "browser_profile")),
                 "keep_browser_open_after_run": False,
                 "browser_restart_forever": True,
-                "normal_prompt_attempts": 2,
+                "normal_prompt_attempts": 1 + static_retries,
                 "fallback_prompt_attempts": 0 if anti_slop else 2,
                 "prompt_fallback_on_error": not anti_slop,
                 "orphan_retries_per_prompt": 0 if anti_slop else 3,
@@ -738,6 +859,35 @@ Do not reject a good shot merely because the movement is subtle or the camera is
                 "generation_model": "Gen-4.5 Image to Video",
                 "generation_ratio": aspect_ratio,
                 "ensure_generation_ratio": True,
+                "static_video_detection_enabled": bool(
+                    self.config.get("video_qc_require_motion", True)
+                ),
+                "static_video_target_duration_seconds": 8.0,
+                "static_video_sample_fps": float(
+                    self.config.get("video_qc_sample_fps", 2.0)
+                ),
+                "static_video_min_motion_delta": float(
+                    self.config.get("video_qc_min_motion_delta", 0.0025)
+                ),
+                "static_video_min_motion_range": float(
+                    self.config.get("video_qc_min_motion_range", 0.008)
+                ),
+                "static_video_min_active_motion_ratio": float(
+                    self.config.get("video_qc_min_active_motion_ratio", 0.01)
+                ),
+                "static_video_rejected_dir": str(
+                    self.paths.directory("video_qc/rejected_static")
+                ),
+                "static_video_retry_prompt": str(
+                    self.config.get(
+                        "video_qc_static_retry_prompt",
+                        (
+                            "Visible continuous motion starts in the first second. Keep the "
+                            "requested camera policy while the named subject or environmental "
+                            "action remains clearly perceptible throughout the shot."
+                        ),
+                    )
+                ),
             }
         )
         target = queue_root / "syntx-config.json"

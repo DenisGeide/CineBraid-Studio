@@ -46,7 +46,7 @@ The seven resumable production stages are:
 - Atomic project state, inter-process locks, retryable writes, and persistent queue recovery.
 - User direction remains the creative source of truth; style rules extend the brief instead of replacing it.
 - Optional anti-slop mode adds continuity, screen direction, subject identity, action-state, shot-family, and motion-complexity constraints.
-- Verified image and video downloads before a scene is marked complete.
+- Verified image and video downloads, including static-video detection and regeneration, before a scene is marked complete.
 - No Gemini, Runway, or OpenAI API key is required in the default subscription-based setup.
 - Every deliverable is mirrored into a numbered, editor-friendly output folder.
 

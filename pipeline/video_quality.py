@@ -21,6 +21,11 @@ class VideoMetrics:
     stability_score: float
     flicker_score: float
     motion_score: float
+    motion_median_delta: float
+    motion_p95_delta: float
+    motion_range_delta: float
+    active_motion_ratio: float
+    static: bool
     start_time: float
     duration: float
     frame_count: int
@@ -39,15 +44,20 @@ def analyze_candidate(
     source_image: Path,
     target_duration: float,
     sample_fps: float = 2.0,
+    require_motion: bool = True,
+    minimum_motion_delta: float = 0.0025,
+    minimum_motion_range: float = 0.008,
+    minimum_active_motion_ratio: float = 0.01,
 ) -> VideoMetrics:
     frames = decode_video_frames(video_path, sample_fps=sample_fps)
     source = _source_frame(source_image)
     normalized = frames.astype(np.float32) / 255.0
+    motion_frames = _spatial_pool(normalized)
     source_normalized = source.astype(np.float32) / 255.0
     source_delta = np.mean(np.abs(normalized - source_normalized), axis=(1, 2, 3))
-    if len(normalized) > 1:
+    if len(motion_frames) > 1:
         adjacent = np.mean(
-            np.abs(normalized[1:] - normalized[:-1]),
+            np.abs(motion_frames[1:] - motion_frames[:-1]),
             axis=(1, 2, 3),
         )
     else:
@@ -58,29 +68,56 @@ def analyze_candidate(
         len(normalized),
         max(2, int(round(max(0.5, target_duration) * sample_fps))),
     )
-    best_start, best_cost = 0, float("inf")
+    best_start = 0
+    best_rank = (1, float("inf"))
     for start in range(max(1, len(normalized) - window_frames + 1)):
         end = start + window_frames
+        window_frames_data = motion_frames[start:end]
         window_source = source_delta[start:end]
         window_adjacent = adjacent[start : max(start + 1, end - 1)]
         window_brightness = brightness[start:end]
+        window_median = (
+            float(np.median(window_adjacent)) if window_adjacent.size else 0.0
+        )
         jump = float(np.percentile(window_adjacent, 95)) if window_adjacent.size else 0.0
+        motion_range, active_motion_ratio = _motion_extent(window_frames_data)
+        static = _effectively_static(
+            window_median,
+            jump,
+            motion_range,
+            active_motion_ratio,
+            minimum_motion_delta,
+            minimum_motion_range,
+            minimum_active_motion_ratio,
+        )
         flicker = (
             float(np.percentile(np.abs(np.diff(window_brightness)), 90))
             if window_brightness.size > 1
             else 0.0
         )
         cost = float(np.mean(window_source)) * 0.42 + jump * 0.43 + flicker * 0.15
-        if cost < best_cost:
-            best_start, best_cost = start, cost
+        rank = (1 if static else 0, cost)
+        if rank < best_rank:
+            best_start, best_rank = start, rank
 
     end = best_start + window_frames
+    selected_frames = motion_frames[best_start:end]
     selected_source = source_delta[best_start:end]
     selected_adjacent = adjacent[best_start : max(best_start + 1, end - 1)]
     selected_brightness = brightness[best_start:end]
     first_delta = float(selected_source[0])
     median_delta = float(np.median(selected_adjacent)) if selected_adjacent.size else 0.0
     p95_delta = float(np.percentile(selected_adjacent, 95)) if selected_adjacent.size else 0.0
+    motion_range, active_motion_ratio = _motion_extent(selected_frames)
+    static = _effectively_static(
+        median_delta,
+        p95_delta,
+        motion_range,
+        active_motion_ratio,
+        minimum_motion_delta,
+        minimum_motion_range,
+        minimum_active_motion_ratio,
+    )
     brightness_jump = (
         float(np.percentile(np.abs(np.diff(selected_brightness)), 90))
         if selected_brightness.size > 1
@@ -90,7 +127,7 @@ def analyze_candidate(
     fidelity_score = _score_below(first_delta, good=0.08, bad=0.46)
     stability_score = _score_below(p95_delta, good=0.035, bad=0.30)
     flicker_score = _score_below(brightness_jump, good=0.012, bad=0.15)
-    motion_score = _motion_score(median_delta)
+    motion_score = _motion_score(median_delta, static=static)
     local_score = round(
         fidelity_score * 0.34
         + stability_score * 0.42
@@ -110,6 +147,8 @@ def analyze_candidate(
         reasons.append("severe_flicker")
     if float(np.min(selected_brightness)) < 0.01 or float(np.max(selected_brightness)) > 0.99:
         reasons.append("clipped_luminance")
+    if require_motion and static:
+        reasons.append("static_video")
 
     return VideoMetrics(
         candidate_id=candidate_id,
@@ -119,6 +158,11 @@ def analyze_candidate(
         stability_score=round(stability_score, 1),
         flicker_score=round(flicker_score, 1),
         motion_score=round(motion_score, 1),
+        motion_median_delta=round(median_delta, 6),
+        motion_p95_delta=round(p95_delta, 6),
+        motion_range_delta=round(motion_range, 6),
+        active_motion_ratio=round(active_motion_ratio, 6),
+        static=static,
         start_time=round(best_start / sample_fps, 3),
         duration=round(target_duration, 3),
         frame_count=len(normalized),
@@ -273,7 +317,9 @@ def render_still_fallback(
     if camera_profile == "locked":
         filters = f"{base},fps={fps},format=yuv420p"
     else:
-        zoom = "min(zoom+0.00018\\,1.018)"
+        total_frames = max(1, int(round(max(0.5, duration) * fps)))
+        zoom_step = 0.025 / total_frames
+        zoom = f"min(1+on*{zoom_step:.10f}\\,1.025)"
         filters = (
             f"{base},zoompan=z='{zoom}':"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
@@ -326,7 +372,54 @@ def _score_below(value: float, good: float, bad: float) -> float:
     return 100.0 * (bad - value) / (bad - good)
 
 
-def _motion_score(value: float) -> float:
+def _motion_extent(frames: np.ndarray) -> tuple[float, float]:
+    if len(frames) < 2:
+        return 0.0, 0.0
+    temporal_range = np.max(frames, axis=0) - np.min(frames, axis=0)
+    pixel_range = np.max(temporal_range, axis=2)
+    return float(np.mean(temporal_range)), float(np.mean(pixel_range >= 0.035))
+
+
+def _spatial_pool(frames: np.ndarray, factor: int = 4) -> np.ndarray:
+    if factor <= 1:
+        return frames
+    count, height, width, channels = frames.shape
+    pooled_height = height // factor
+    pooled_width = width // factor
+    if pooled_height < 1 or pooled_width < 1:
+        return frames
+    cropped = frames[:, : pooled_height * factor, : pooled_width * factor]
+    return cropped.reshape(
+        count,
+        pooled_height,
+        factor,
+        pooled_width,
+        factor,
+        channels,
+    ).mean(axis=(2, 4))
+
+
+def _effectively_static(
+    median_delta: float,
+    p95_delta: float,
+    motion_range: float,
+    active_motion_ratio: float,
+    minimum_motion_delta: float,
+    minimum_motion_range: float,
+    minimum_active_motion_ratio: float,
+) -> bool:
+    return (
+        p95_delta < max(0.0, minimum_motion_delta)
+        and (
+            motion_range < max(0.0, minimum_motion_range)
+            or active_motion_ratio < max(0.0, minimum_active_motion_ratio)
+        )
+    )
+
+
+def _motion_score(value: float, static: bool = False) -> float:
+    if static:
+        return 0.0
     if value <= 0.001:
         return 72.0
     if value <= 0.055:

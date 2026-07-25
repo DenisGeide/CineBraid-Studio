@@ -26,6 +26,8 @@ from pathlib import Path
 from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import sync_playwright
 
+from pipeline.video_quality import analyze_candidate
+
 BASE_DIR = Path(__file__).resolve().parent
 
 
@@ -47,6 +49,10 @@ class PreparationFailedError(RuntimeError):
 
 class SessionRestartRequiredError(RuntimeError):
     """The browser session must be recreated while filesystem checkpoints remain."""
+
+
+class StaticVideoError(RuntimeError):
+    """The downloaded MP4 is valid but contains no meaningful visible motion."""
 
 
 @dataclass(frozen=True)
@@ -124,6 +130,7 @@ def video_already_done(image_path: Path, videos_dir: Path, cfg: dict) -> bool:
         return False
     try:
         verify_downloaded_video(video_path, cfg)
+        verify_generated_video_motion(video_path, image_path, cfg)
         return True
     except Exception:
         return False
@@ -144,6 +151,23 @@ def fallback_prompt_for_image(image_path: Path, cfg: dict) -> str:
     return token
 
 
+def motion_retry_prompt(prompt_text: str, cfg: dict) -> str:
+    suffix = str(
+        cfg.get(
+            "static_video_retry_prompt",
+            (
+                "Visible continuous motion starts in the first second. Keep the requested "
+                "camera policy while the named subject or environmental action remains "
+                "clearly perceptible throughout the shot."
+            ),
+        )
+    ).strip()
+    prompt = prompt_text.strip()
+    if not suffix or suffix.casefold() in prompt.casefold():
+        return prompt
+    return f"{prompt} {suffix}".strip()
+
+
 def build_prompt_attempts(
     cfg: dict, image_path: Path, prompt_text: str
 ) -> list[tuple[str, str]]:
@@ -151,8 +175,11 @@ def build_prompt_attempts(
     fallback_count = int(cfg.get("fallback_prompt_attempts", 2))
     attempts: list[tuple[str, str]] = []
 
-    for _ in range(max(0, normal_count)):
-        attempts.append(("normal", prompt_text))
+    for attempt in range(max(0, normal_count)):
+        if attempt == 0:
+            attempts.append(("normal", prompt_text))
+        else:
+            attempts.append(("motion-retry", motion_retry_prompt(prompt_text, cfg)))
 
     if cfg.get("prompt_fallback_on_error", False):
         fallback = fallback_prompt_for_image(image_path, cfg)
@@ -1121,6 +1148,67 @@ def verify_downloaded_video(path: Path, cfg: dict) -> None:
         )
 
 
+def verify_generated_video_motion(
+    video_path: Path,
+    image_path: Path,
+    cfg: dict,
+    logger=None,
+):
+    if not bool(cfg.get("static_video_detection_enabled", True)):
+        return None
+    metrics = analyze_candidate(
+        video_path.stem,
+        video_path,
+        image_path,
+        target_duration=float(cfg.get("static_video_target_duration_seconds", 8.0)),
+        sample_fps=float(cfg.get("static_video_sample_fps", 2.0)),
+        require_motion=True,
+        minimum_motion_delta=float(cfg.get("static_video_min_motion_delta", 0.0025)),
+        minimum_motion_range=float(cfg.get("static_video_min_motion_range", 0.008)),
+        minimum_active_motion_ratio=float(
+            cfg.get("static_video_min_active_motion_ratio", 0.01)
+        ),
+    )
+    if "static_video" in metrics.reasons:
+        raise StaticVideoError(
+            "Downloaded video is effectively static "
+            f"(p95 delta={metrics.motion_p95_delta:.6f}, "
+            f"range={metrics.motion_range_delta:.6f}, "
+            f"active area={metrics.active_motion_ratio:.2%})"
+        )
+    if logger is not None:
+        logger.info(
+            "Motion check passed: "
+            f"score={metrics.motion_score:.1f}, "
+            f"active area={metrics.active_motion_ratio:.2%}"
+        )
+    return metrics
+
+
+def archive_static_video(path: Path, cfg: dict, logger) -> Path | None:
+    if not path.exists():
+        return None
+    configured = str(cfg.get("static_video_rejected_dir", "")).strip()
+    target_dir = Path(configured) if configured else path.parent / "rejected_static"
+    if not target_dir.is_absolute():
+        target_dir = BASE_DIR / target_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = target_dir / f"{path.stem}-static-{timestamp}{path.suffix}"
+    counter = 1
+    while target.exists():
+        target = target_dir / f"{path.stem}-static-{timestamp}-{counter:02d}{path.suffix}"
+        counter += 1
+    try:
+        path.replace(target)
+        logger.warning(f"Static video archived for inspection: {target}")
+        return target
+    except OSError as error:
+        logger.warning(f"Could not archive static video {path}: {error}; deleting it")
+        path.unlink(missing_ok=True)
+        return None
+
+
 def pending_record_path(cfg: dict, image_path: Path) -> Path:
     return (
         BASE_DIR
@@ -1726,11 +1814,30 @@ def run_automation_session():
                         )
                     video_path = videos_dir / f"{image_path.stem}.mp4"
                     download_ready_video(page, cfg, video_path, pending_result, logger)
+                    verify_generated_video_motion(
+                        video_path,
+                        image_path,
+                        cfg,
+                        logger,
+                    )
                     clear_pending_download(cfg, image_path)
                     move_to(image_path, done_dir, logger)
                     success_count += 1
                     logger.info(f"Pending video downloaded: {video_path}")
                     continue
+                except StaticVideoError as error:
+                    clear_pending_download(cfg, image_path)
+                    archive_static_video(video_path, cfg, logger)
+                    logger.warning(
+                        f"{image_path.name}: {error}. "
+                        "The finished card is static, so the same frame will be generated again."
+                    )
+                    try:
+                        page.reload(wait_until="domcontentloaded", timeout=60_000)
+                    except Exception as reload_error:
+                        logger.warning(
+                            f"Could not refresh after static video detection: {reload_error}"
+                        )
                 except (GenerationRejectedError, GenerationStuckError) as error:
                     clear_pending_download(cfg, image_path)
                     logger.warning(
@@ -1797,12 +1904,27 @@ def run_automation_session():
                     video_path = process_image(
                         page, cfg, image_path, active_prompt_text, logger
                     )
+                    verify_generated_video_motion(
+                        video_path,
+                        image_path,
+                        cfg,
+                        logger,
+                    )
                     logger.info(f"Video downloaded: {video_path}")
                     move_to(image_path, done_dir, logger)
                     success_count += 1
                     logger.info("Done.")
                     done = True
 
+                except StaticVideoError as e:
+                    last_error = f"Runway returned an effectively static video: {e}"
+                    logger.warning(f"{image_path.name}: {last_error}")
+                    clear_pending_download(cfg, image_path)
+                    archive_static_video(
+                        videos_dir / f"{image_path.stem}.mp4",
+                        cfg,
+                        logger,
+                    )
                 except GenerationRejectedError as e:
                     last_error = f"Сайт отклонил текущую генерацию: {e}"
                     logger.error(f"{image_path.name}: {last_error}")

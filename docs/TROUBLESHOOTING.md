@@ -122,6 +122,21 @@ The adapter records the exact response card and tries the server-provided video 
 
 Resume the video stage. It should recover the pending task instead of submitting the prompt again. Do not delete `syntx_queue` while recovering a paid generation.
 
+## Runway Returned A Static Video
+
+CineBraid samples the downloaded MP4 and measures adjacent-frame change, temporal pixel range, and
+the portion of the frame that actually changes. A valid container with effectively identical frames
+is not marked complete.
+
+The rejected take is preserved in `video_qc/rejected_static`, the same source frame is regenerated,
+and retry prompts explicitly request visible motion from the first second. The default budget is two
+additional generations. If every generated take remains static, CineBraid creates a subtle moving
+editorial fallback instead of passing a frozen frame to montage.
+
+For an existing project, resume the video stage. Old final videos and candidate files without
+detectable motion are rechecked and replaced automatically. Raising the retry count increases
+provider credit usage.
+
 ## A Prompt Was Submitted More Than Once
 
 Inspect `syntx_queue/pending_downloads` and the event journal. Duplicate submissions are prevented when the worker can identify an active or completed task. They can still occur after a provider returns no task ID, no response card, and no stable status for longer than all configured orphan thresholds.

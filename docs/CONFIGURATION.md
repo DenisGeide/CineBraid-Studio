@@ -100,6 +100,22 @@ Semantic video review can be disabled with:
 
 Pixel-level checks and file validation still run.
 
+Motion validation is enabled by default:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `video_qc_require_motion` | `true` | Reject a valid MP4 when its sampled frames are effectively unchanged |
+| `video_qc_static_retry_attempts` | `2` | Additional Runway generations after a static result |
+| `video_qc_min_motion_delta` | `0.0025` | Minimum adjacent-frame change used by the static detector |
+| `video_qc_min_motion_range` | `0.008` | Minimum temporal pixel range across the selected window |
+| `video_qc_min_active_motion_ratio` | `0.01` | Minimum share of the frame showing meaningful change |
+| `video_fallback_force_motion` | `true` | Use a subtle editorial push instead of a frozen fallback |
+
+The detector first searches for a stable window that contains real motion. A downloaded static take
+is archived under `video_qc/rejected_static`, then the same image and motion prompt are submitted
+again with an explicit visible-motion instruction. After the retry budget is exhausted, CineBraid
+uses a controlled 2.5% push on the source image so the final edit never receives a frozen shot.
+
 ### Montage
 
 | Key | Meaning |

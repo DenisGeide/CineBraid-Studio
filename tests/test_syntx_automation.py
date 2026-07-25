@@ -173,7 +173,10 @@ class DownloadStateTests(unittest.TestCase):
             videos = Path(temp_dir)
             image = Path(temp_dir) / "029.png"
             output = videos / "029.mp4"
-            cfg = {"min_video_file_size_bytes": 64}
+            cfg = {
+                "min_video_file_size_bytes": 64,
+                "static_video_detection_enabled": False,
+            }
 
             output.write_bytes(b"not a video" * 20)
             self.assertFalse(syntx.video_already_done(image, videos, cfg))

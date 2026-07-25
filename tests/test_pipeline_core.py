@@ -2323,7 +2323,9 @@ def test_anti_slop_upgrades_an_old_overloaded_runway_prompt() -> None:
     assert scene["video_strategy"] == "candidate_selection"
 
 
-def test_still_fallback_renders_a_stable_qc_approved_video(tmp_path: Path) -> None:
+def test_locked_still_is_stable_but_rejected_when_motion_is_required(
+    tmp_path: Path,
+) -> None:
     image_path = tmp_path / "source.png"
     random = np.random.default_rng(42)
     pixels = random.integers(0, 256, size=(360, 640, 3), dtype=np.uint8)
@@ -2345,12 +2347,84 @@ def test_still_fallback_renders_a_stable_qc_approved_video(tmp_path: Path) -> No
         image_path,
         target_duration=2.0,
         sample_fps=2.0,
+        require_motion=False,
+    )
+    strict_metrics = analyze_candidate(
+        "TEST-C01",
+        video_path,
+        image_path,
+        target_duration=2.0,
+        sample_fps=2.0,
     )
 
     assert validate_video(video_path, minimum_size=10_000)
     assert metrics.rejected is False
     assert metrics.local_score >= 80
     assert metrics.stability_score >= 95
+    assert metrics.static is True
+    assert strict_metrics.rejected is True
+    assert "static_video" in strict_metrics.reasons
+    assert strict_metrics.motion_score == 0
+    with pytest.raises(syntx_main.StaticVideoError):
+        syntx_main.verify_generated_video_motion(
+            video_path,
+            image_path,
+            {"min_video_file_size_bytes": 10_000},
+        )
+
+
+def test_subtle_push_fallback_contains_detectable_motion(tmp_path: Path) -> None:
+    image_path = tmp_path / "source.png"
+    random = np.random.default_rng(7)
+    pixels = random.integers(0, 256, size=(360, 640, 3), dtype=np.uint8)
+    Image.fromarray(pixels).save(image_path)
+    video_path = tmp_path / "fallback-moving.mp4"
+
+    render_still_fallback(
+        image_path,
+        video_path,
+        duration=2.5,
+        width=640,
+        height=360,
+        fps=12,
+        camera_profile="subtle_push",
+    )
+    metrics = analyze_candidate(
+        "TEST-C02",
+        video_path,
+        image_path,
+        target_duration=2.0,
+        sample_fps=2.0,
+    )
+
+    assert metrics.rejected is False
+    assert metrics.static is False
+    assert metrics.active_motion_ratio > 0.01
+
+
+def test_static_video_retry_keeps_prompt_and_requires_visible_motion(tmp_path: Path) -> None:
+    attempts = syntx_main.build_prompt_attempts(
+        {
+            "normal_prompt_attempts": 3,
+            "fallback_prompt_attempts": 0,
+        },
+        tmp_path / "SHOT-001.png",
+        "The person slowly raises one hand.",
+    )
+
+    assert [kind for kind, _ in attempts] == [
+        "normal",
+        "motion-retry",
+        "motion-retry",
+    ]
+    assert attempts[0][1] == "The person slowly raises one hand."
+    assert attempts[1][1].startswith(attempts[0][1])
+    assert "Visible continuous motion starts in the first second" in attempts[1][1]
+
+    bridge = object.__new__(SyntxBridge)
+    bridge.config = {}
+    resumed_prompt = bridge._static_retry_prompt(attempts[0][1])
+    assert resumed_prompt == attempts[1][1]
 
 
 def test_output_organizer_collects_numbered_deliverables(tmp_path: Path) -> None:
