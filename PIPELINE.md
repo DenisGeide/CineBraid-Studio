@@ -49,7 +49,7 @@ Contact sheets of the finished images let the planner compare the entire sequenc
 
 The Syntx.ai adapter selects `Gen-4.5 Image to Video`, verifies one attached image, submits the prompt with real keyboard events, and associates results with the exact response card and server-side task state. Successful video files are size-validated and motion-validated before the source image moves to `done`.
 
-Pending download records survive browser restarts. Explicit generation failures advance to the configured retry; indeterminate active jobs are recovered instead of duplicated. A valid but static MP4 is archived and regenerated with a visible-motion instruction. Quality control chooses a stable moving window; after the retry budget it uses a subtle editorial push rather than a frozen fallback. Optional semantic review can compare several candidates, but the public default generates one candidate per scene at a time to control cost.
+Pending download records survive browser restarts. Explicit generation failures advance to the configured retry; indeterminate active jobs are recovered instead of duplicated. A valid but static MP4 is archived and regenerated with a visible-motion instruction. Quality control chooses a stable moving window. If no genuine Runway take passes validation, the video stage stays incomplete and montage does not start. Still-image substitution is disabled by default. Optional semantic review can compare several candidates, but the public default generates one candidate per scene at a time to control cost.
 
 ### 7. Montage
 

@@ -130,8 +130,9 @@ is not marked complete.
 
 The rejected take is preserved in `video_qc/rejected_static`, the same source frame is regenerated,
 and retry prompts explicitly request visible motion from the first second. The default budget is two
-additional generations. If every generated take remains static, CineBraid creates a subtle moving
-editorial fallback instead of passing a frozen frame to montage.
+additional generations. If every generated take remains static, the scene stays pending and montage
+does not start. CineBraid does not silently replace the missing Runway shot with a moving photograph.
+An optional still fallback exists only behind `video_allow_still_fallback: true`.
 
 For an existing project, resume the video stage. Old final videos and candidate files without
 detectable motion are rechecked and replaced automatically. Raising the retry count increases

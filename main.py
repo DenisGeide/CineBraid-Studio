@@ -39,6 +39,10 @@ class GenerationStuckError(RuntimeError):
     """The server created a placeholder but never started or completed its task."""
 
 
+class BatchIncompleteError(RuntimeError):
+    """The current batch must stop without consuming or misclassifying more inputs."""
+
+
 class DownloadPendingError(RuntimeError):
     """Generation succeeded, but its exact video has not reached disk yet."""
 
@@ -1505,9 +1509,9 @@ def process_image(page, cfg: dict, image_path: Path, prompt_text: str, logger) -
             clear_pending_download(cfg, image_path)
             raise
         except GenerationStuckError as error:
-            clear_pending_download(cfg, image_path)
             if submission > orphan_retries:
                 raise
+            clear_pending_download(cfg, image_path)
             logger.warning(
                 f"SYNTX не запустил задачу ({error}). Повторяю тот же промпт "
                 f"и то же изображение: {submission}/{orphan_retries}."
@@ -1729,6 +1733,7 @@ def run_automation_session():
 
     success_count = 0
     fail_count = 0
+    batch_error: BatchIncompleteError | None = None
 
     with sync_playwright() as p:
         connection_mode = str(cfg.get("connection_mode", "new_browser")).strip().lower()
@@ -1932,9 +1937,10 @@ def run_automation_session():
                     last_error = f"SYNTX не запустил текущую задачу: {e}"
                     logger.error(f"{image_path.name}: {last_error}")
                     logger.error(
-                        "The request will not be submitted again without an explicit "
-                        "Video generation failed card."
+                        "Stopping this Syntx batch immediately. The current image stays "
+                        "queued and will be resumed without being marked successful."
                     )
+                    batch_error = BatchIncompleteError(last_error)
                     break
                 except DownloadPendingError as e:
                     last_error = str(e)
@@ -1961,6 +1967,9 @@ def run_automation_session():
                         "Не теряю файлы состояния: перезапускаю браузерную сессию."
                     )
                     raise SessionRestartRequiredError(last_error) from e
+
+            if batch_error is not None:
+                break
 
             if not done:
                 logger.error(
@@ -1994,6 +2003,13 @@ def run_automation_session():
         else:
             context.close()
 
+    if batch_error is not None:
+        raise batch_error
+    if fail_count:
+        raise BatchIncompleteError(
+            f"Syntx batch finished with {fail_count} failed input(s)"
+        )
+
 
 def main():
     cfg = load_config()
@@ -2009,6 +2025,8 @@ def main():
         except KeyboardInterrupt:
             print("Остановлено пользователем.")
             return
+        except BatchIncompleteError:
+            raise
         except Exception as error:
             restart_count += 1
             logger = logging.getLogger("syntx")

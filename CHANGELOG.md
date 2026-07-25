@@ -9,7 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - Detect valid MP4 files with no meaningful visual motion and regenerate the same Runway shot.
-- Prefer stable moving trim windows and replace frozen fallbacks with a controlled editorial push.
+- Never mark a missing or rejected Runway take complete by silently animating its source still.
+- Stop the Syntx batch on the first indeterminate submission so queued frames remain resumable.
+- Prefer stable moving trim windows and require regeneration when no acceptable window exists.
 - Recheck static final videos and candidates when an interrupted project resumes.
 
 ### Added
